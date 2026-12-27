@@ -1,0 +1,8 @@
+dictation-clean
+*.gguf
+*.bin
+__pycache__/
+/data/
+/gen/
+/prep/
+/runs/
