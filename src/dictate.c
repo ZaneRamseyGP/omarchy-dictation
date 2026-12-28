@@ -167,17 +167,22 @@ static float loudness(const int16_t *s) {                 // of one frame, from 
 
 static int quieter(const void *a, const void *b) { return (*(float *)a > *(float *)b) - (*(float *)a < *(float *)b); }
 
+static float Loud;                                       // how loud the loud parts of the speech before a pause were
+
 // On silence or a click the model makes words up. Speech is six frames above -50 dB, or for a quiet microphone
-// above -68 dB and three times the background, which is the quietest tenth.
-static int has_speech(const int16_t *s, int n) {
+// above -68 dB and three times the background, which is the quietest tenth. The last few seconds may be
+// what was left after a pause, and are speech when they are at least a quarter as loud as what came before.
+static int has_speech(const int16_t *s, int n, int last) {
   int frames = n / FRAME, spoken = 0;
   float *level = malloc(sizeof *level * (frames + 1));
   for (int i = 0; i < frames; i++) level[i] = loudness(s + i * FRAME);
   qsort(level, frames, sizeof *level, quieter);
   float least = fminf(.003f, fmaxf(.0004f, frames ? 3 * level[frames / 10] : 0));
   for (int i = 0; i < frames; i++) spoken += level[i] > least;
+  int speech = spoken >= 6 && (!last || n > 5 * RATE || level[frames - 1] > Loud / 4);
+  if (speech) Loud = level[frames * 9 / 10];
   free(level);
-  return spoken >= 6;
+  return speech;
 }
 
 // Reads sound until it ends. Long dictations are transcribed at pauses along the way, so there is little left to do at the end.
@@ -189,6 +194,7 @@ static void listen_to(int fd, char **command) {
   float loudest = 0;
   char *b = malloc(size);
   int16_t *s;
+  Loud = 0;
   for (ssize_t got; (got = read(fd, b + used, size - used)) > 0 || (got < 0 && errno == EINTR);) {
     if (got < 0) continue;
     if ((used += got) == size) b = realloc(b, size *= 2);
@@ -196,7 +202,7 @@ static void listen_to(int fd, char **command) {
       float level = loudness(s + at);
       if (level > loudest) loudest = level;
       quiet = level < loudest / 10 ? quiet + FRAME : 0;
-      if (quiet < pause || at - from < least || Signal == SIGTERM || !has_speech(s + from, at - from)) continue;
+      if (quiet < pause || at - from < least || Signal == SIGTERM || !has_speech(s + from, at - from, 0)) continue;
       transcribe(s + from, at - quiet / 2 - from);
       from = at - quiet / 2; quiet = 0; loudest = 0;
       if (live) deliver(command);
@@ -205,7 +211,7 @@ static void listen_to(int fd, char **command) {
   }
   s = (int16_t *)b;
   if (command) recorded();
-  if (Signal != SIGTERM && has_speech(s + from, used / 2 - from)) transcribe(s + from, used / 2 - from);
+  if (Signal != SIGTERM && has_speech(s + from, used / 2 - from, 1)) transcribe(s + from, used / 2 - from);
   if (Signal != SIGTERM) deliver(command);
   free(b);
 }
